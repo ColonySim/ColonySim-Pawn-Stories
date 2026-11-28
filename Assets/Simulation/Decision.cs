@@ -1,22 +1,28 @@
 namespace PawnStories
 {
-    public enum DecisionKind { Personal, Ticket, Rest, Sleep, Eat }
-
-    public sealed class Decision
+    public readonly struct Decision
     {
-        public Motive Goal { get; }
+        public ActivityDefinition Activity { get; }
+        public ActivityRules Rules { get; }
         public WorkTicket Ticket { get; }
-        public DecisionKind Kind { get; }
-        public string Reason { get; }
-        internal int Score { get; }
+        public double Score { get; }
+        public ActivityDefinition Alternative { get; }
+        public WorkTicket AlternativeTicket { get; }
+        public double AlternativeScore { get; }
+        public int Hour { get; }
 
-        internal Decision(Motive goal, WorkTicket ticket, DecisionKind kind, string reason, int score)
+        public Decision(ActivityDefinition activity, WorkTicket ticket, double score,
+            ActivityDefinition alternative, WorkTicket alternativeTicket, double alternativeScore,
+            int hour)
         {
-            Goal = goal;
+            Activity = activity;
+            Rules = activity?.Rules;
             Ticket = ticket;
-            Kind = kind;
-            Reason = reason;
             Score = score;
+            Alternative = alternative;
+            AlternativeTicket = alternativeTicket;
+            AlternativeScore = alternativeScore;
+            Hour = hour;
         }
     }
 }

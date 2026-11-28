@@ -1,305 +1,204 @@
 using UnityEngine;
-using System.Collections.Generic;
+using static PawnStories.PopulationPanel;
 
 namespace PawnStories
 {
     public sealed class StoryView : MonoBehaviour
     {
         StorySession session;
-        string seedText = "4271";
-        int selected;
-        int tab;
-        int expandedEvent = -1;
-        bool showReason;
-        bool addingTicket;
-        string ticketTitle = "";
-        Motive ticketMotive;
-        Vector2 rosterScroll, sheetScroll, boardScroll;
-        GUIStyle heading, wrapped, button;
-        string error;
-        readonly Dictionary<string, Texture2D> icons = new Dictionary<string, Texture2D>();
-        GUIContent[] tabs;
+        SimulationPlayback playback;
+        PopulationPanel population;
+        readonly TaskPanel tasks = new TaskPanel();
+        readonly ModelPanel model = new ModelPanel();
+        readonly int[] speeds = { 1, 4, 16, 0 };
+        string seed = "4271", error;
+        int page, pawnPage, selected;
+        Vector2 listScroll, profileScroll;
+        float uiMs;
+        GUIStyle heading;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
-        static void Boot()
+        static void Boot() => new GameObject("Pawn Stories").AddComponent<StoryView>();
+
+        void Awake()
         {
-            new GameObject("Pawn Stories").AddComponent<StoryView>();
+            playback = new SimulationPlayback();
+            population = new PopulationPanel(playback, SimulationCatalog.Default());
+            session = population.CreateExample(4271);
         }
 
-        void Awake() => session = new StorySession(4271);
+        void Update()
+        {
+            if (!population.Busy) playback.Update(session, population.SnapshotDue);
+            population.Update(session);
+        }
 
         void OnGUI()
         {
+            double started = Time.realtimeSinceStartupAsDouble;
             if (heading == null)
-            {
-                heading = new GUIStyle(GUI.skin.label) { fontSize = 19, fontStyle = FontStyle.Bold, wordWrap = true };
-                wrapped = new GUIStyle(GUI.skin.label) { fontSize = 14, wordWrap = true };
-                button = new GUIStyle(GUI.skin.button) { wordWrap = true, padding = new RectOffset(6, 6, 5, 5) };
-                tabs = new[] { Label("Обзор", "target"), Label("Характер", "user-round"),
-                    Label("История пешки", "book-open"), Label("Общий журнал", "list") };
-            }
-
+                heading = new GUIStyle(GUI.skin.label) { fontSize = 18, fontStyle = FontStyle.Bold };
             float scale = Mathf.Min(1f, Screen.width / 840f);
+            Matrix4x4 previous = GUI.matrix;
             GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1));
             float width = Screen.width / scale;
             float height = Screen.height / scale;
+
             GUILayout.BeginArea(new Rect(12, 12, width - 24, height - 24), GUI.skin.box);
             DrawToolbar();
-            GUILayout.BeginHorizontal();
-            DrawRoster();
-            if (tab == 3) DrawJournal(null);
-            else DrawProfile(session.Pawns[selected]);
-            DrawBoard(Mathf.Min(315, width * .35f));
-            GUILayout.EndHorizontal();
+            page = GUILayout.Toolbar(page, new[] { "Пешки", "Популяция", "Задачи", "Модель" });
+            if (session.Stepping) GUILayout.Label("Симуляция обрабатывает игровой час.");
+            else if (page == 1)
+            {
+                var previousSession = session;
+                population.UiMs = uiMs;
+                population.Draw(ref session);
+                if (session != previousSession) ResetSelection();
+            }
+            else if (population.Busy)
+                GUILayout.Label("Пешки создаются. Ход операции можно посмотреть в разделе «Популяция».");
+            else
+            {
+                Pawn pawn = session.Pawns.Count == 0 ? null : session.Pawns[Mathf.Min(selected, session.Pawns.Count - 1)];
+                switch (page)
+                {
+                    case 0: DrawPawns(pawn); break;
+                    case 2: tasks.Draw(session, pawn); break;
+                    default: model.Draw(session, pawn); break;
+                }
+            }
             GUILayout.EndArea();
+            GUI.matrix = previous;
+            if (Event.current.type == EventType.Repaint)
+                uiMs = (float)((Time.realtimeSinceStartupAsDouble - started) * 1000);
         }
 
         void DrawToolbar()
         {
+            GUILayout.Label("Pawn Stories", heading);
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Пешки колонии", heading, GUILayout.ExpandWidth(true));
-            GUILayout.Label("Seed", GUILayout.Width(35));
-            seedText = GUILayout.TextField(seedText, 11, GUILayout.Width(105));
-            if (GUILayout.Button(Label("Новая группа", "refresh-cw"), button, GUILayout.Width(130)))
+            using (new DisabledForm(population.Busy || session.Stepping))
             {
-                if (int.TryParse(seedText, out int seed))
+                GUILayout.Label("Seed", GUILayout.Width(36));
+                seed = GUILayout.TextField(seed, 11, GUILayout.Width(88));
+                if (GUILayout.Button("Пример на 8 пешках", GUILayout.Width(154)))
                 {
-                    session = new StorySession(seed);
-                    selected = 0;
-                    expandedEvent = -1;
-                    showReason = false;
-                    rosterScroll = sheetScroll = boardScroll = Vector2.zero;
-                    error = null;
+                    if (int.TryParse(seed, out int runSeed))
+                    {
+                        playback.Reset();
+                        population.Reset(playback);
+                        session = population.CreateExample(runSeed);
+                        ResetSelection();
+                        error = null;
+                    }
+                    else error = "Seed должен быть целым числом.";
                 }
-                else error = "Введите целое число от −2147483648 до 2147483647.";
             }
-            if (GUILayout.Button(Label("Следующий час", "step-forward"), button, GUILayout.Width(145))) session.Step();
+            using (new DisabledForm(population.Busy))
+            {
+                if (GUILayout.Button(playback.Running ? "Пауза" : "Пуск", GUILayout.Width(70)))
+                    playback.Running = !playback.Running;
+                if (GUILayout.Button("Промотать час", GUILayout.Width(104)))
+                {
+                    playback.Running = false;
+                    playback.SingleStep = !session.Stepping;
+                }
+                int speed = System.Array.IndexOf(speeds, playback.Speed);
+                playback.Speed = speeds[GUILayout.Toolbar(speed, new[] { "1×", "4×", "16×", "MAX" })];
+            }
             GUILayout.EndHorizontal();
-            GUILayout.Label(Label($"День {session.Day} · {session.Hour:00}:00  /  Seed {session.Seed}", "clock"), wrapped);
-            if (error != null) GUILayout.Label(error, wrapped);
-            int nextTab = GUILayout.Toolbar(tab, tabs, button);
-            if (nextTab != tab)
-            {
-                tab = nextTab;
-                sheetScroll = Vector2.zero;
-                expandedEvent = -1;
-            }
-            GUILayout.Space(8);
+
+            GUILayout.Label($"День {session.Day}   {session.Hour:00}:00   ·   {session.Pawns.Count:N0} активных   ·   {playback.StepsPerSecond:F1} игр. ч/с");
+            if (error != null) GUILayout.Label(error);
         }
 
-        void DrawRoster()
+        void DrawPawns(Pawn pawn)
         {
-            rosterScroll = GUILayout.BeginScrollView(rosterScroll, GUI.skin.box, GUILayout.Width(135));
-            GUILayout.Label("Группа", heading);
-            for (int i = 0; i < session.Pawns.Count; i++)
+            if (pawn == null)
             {
-                PawnProfile profile = session.Pawns[i].Profile;
-                DailyPhase phase = session.Pawns[i].Schedule.At(session.Hour);
-                var item = Label(profile.Name, PhaseIcon(phase), PhaseLabel(phase));
-                if (GUILayout.Toggle(selected == i, item, button) && selected != i)
-                {
-                    selected = i;
-                    sheetScroll = Vector2.zero;
-                    expandedEvent = -1;
-                    showReason = false;
-                }
-            }
-            GUILayout.EndScrollView();
-        }
-
-        void DrawProfile(Pawn pawn)
-        {
-            if (tab == 2)
-            {
-                DrawJournal(pawn.Profile);
+                GUILayout.Label("Активных пешек пока нет. Задайте их количество при создании в разделе «Популяция».");
                 return;
             }
-            sheetScroll = GUILayout.BeginScrollView(sheetScroll, GUI.skin.box, GUILayout.ExpandWidth(true));
-            PawnProfile profile = pawn.Profile;
-            GUILayout.Label($"{profile.Name}, {profile.Age} лет", heading);
-            GUILayout.Label(Label($"{profile.Origin} · {profile.Background}", Icon(profile.Value)), wrapped);
-            GUILayout.Space(8);
-            if (tab == 0) DrawOverview(pawn);
-            else
-            {
-                Meter("Общительность", profile.Sociability, icon: "heart");
-                Meter("Смелость", profile.Boldness, icon: "compass");
-                Meter("Упорство", profile.Persistence, icon: "target");
-                GUILayout.Label(Label(StoryText.MotiveName(profile.Value), Icon(profile.Value)), wrapped);
-                GUILayout.Label($"+  {StoryText.TopicName(profile.Interest)}     −  {StoryText.TopicName(profile.Dislike)}", wrapped);
-                GUILayout.Space(8);
-                GUILayout.Label("Навыки", heading);
-                for (int i = 0; i < profile.Skills.Count; i++)
-                    Meter(StoryText.SkillName((Skill)i), profile.Skills[i], 10, Icon((Motive)i));
-            }
-            GUILayout.EndScrollView();
-        }
 
-        void DrawOverview(Pawn pawn)
-        {
-            DailySchedule schedule = pawn.Schedule;
-            DailyPhase phase = schedule.At(session.Hour);
-            GUILayout.Label(Label(PhaseLabel(phase), PhaseIcon(phase)), wrapped);
-            GUILayout.Label(Label($"Сон {schedule.SleepHour:00}–{schedule.WakeHour:00} · Работа {schedule.WorkHour:00}–{schedule.WorkEnd:00}", "clock"), wrapped);
-            Decision decision = pawn.Intention;
-            if (decision == null) GUILayout.Label("Ожидает первого решения", wrapped);
-            else
+            GUILayout.BeginHorizontal();
+            listScroll = GUILayout.BeginScrollView(listScroll, GUI.skin.box, GUILayout.Width(225));
+            const int perPage = 24;
+            int pages = (session.Pawns.Count - 1) / perPage + 1;
+            pawnPage = Picker("", pawnPage, pages, i => $"{i + 1}/{pages}", 0);
+            int end = Mathf.Min(session.Pawns.Count, (pawnPage + 1) * perPage);
+            for (int i = pawnPage * perPage; i < end; i++)
             {
-                bool hasGoal = decision.Kind == DecisionKind.Personal || decision.Kind == DecisionKind.Ticket;
-                GUILayout.Label(Label(StoryText.Intention(decision), hasGoal ? Icon(decision.Goal) : "clock"), heading);
-                if (hasGoal) GUILayout.Label(StoryText.Goal(decision.Goal), wrapped);
-                if (GUILayout.Button(Label("Почему?", "circle-help"), button, GUILayout.Width(106))) showReason = !showReason;
-                if (showReason) GUILayout.Label(decision.Reason, wrapped);
-            }
-            GUILayout.Space(8);
-            GUILayout.Label("Потребности", heading);
-            Meter("Энергия", pawn.Energy, icon: "zap");
-            Meter("Голод", pawn.Hunger, icon: "heart");
-            GUILayout.Label("Желания", heading);
-            for (int i = 0; i < pawn.Desires.Count; i++)
-                Meter(StoryText.MotiveName((Motive)i), pawn.Desires[i], icon: Icon((Motive)i));
-        }
-
-        void DrawJournal(PawnProfile profile)
-        {
-            sheetScroll = GUILayout.BeginScrollView(sheetScroll, GUI.skin.box, GUILayout.ExpandWidth(true));
-            GUILayout.Label(profile == null ? "События колонии" : $"История · {profile.Name}", heading);
-            if (profile != null) GUILayout.Label(Label(profile.Memory, "book-open"), wrapped);
-            int currentTurn = -1;
-            int count = 0;
-            for (int i = session.Events.Count - 1; i >= 0 && count < 100; i--)
-            {
-                StoryEvent entry = session.Events[i];
-                if (profile != null && entry.PawnId != profile.Id) continue;
-                count++;
-                if (entry.Turn != currentTurn)
+                var listed = session.Pawns[i];
+                if (GUILayout.Toggle(i == selected, $"#{listed.Id} · {PhaseLabel(listed.Schedule.At(session.Hour))}", GUI.skin.button))
                 {
-                    currentTurn = entry.Turn;
-                    int elapsed = 8 + currentTurn;
-                    GUILayout.Label(Label($"День {elapsed / 24 + 1} · {elapsed % 24:00}:00", "clock"), heading);
+                    if (selected != i) profileScroll = Vector2.zero;
+                    selected = i;
+                    pawn = listed;
                 }
-                string actor = profile == null ? entry.Actor + " · " : "";
-                string symbol = entry.PawnId.HasValue ? "chevron-right" : "clipboard-list";
-                if (GUILayout.Button(Label(actor + entry.Action, symbol), button))
-                    expandedEvent = expandedEvent == i ? -1 : i;
-                if (expandedEvent == i && entry.Reason != null)
-                    GUILayout.Label(entry.Reason, wrapped);
             }
-            if (count == 0) GUILayout.Label("Событий пока нет", wrapped);
             GUILayout.EndScrollView();
+
+            profileScroll = GUILayout.BeginScrollView(profileScroll, GUI.skin.box, GUILayout.ExpandWidth(true));
+            GUILayout.Label($"Пешка #{pawn.Id} · {pawn.Group.Name}", heading);
+            var schedule = pawn.Schedule;
+            GUILayout.Label($"Сон {schedule.SleepHour:00}:00–{schedule.WakeHour:00}:00 · работа {schedule.WorkHour:00}:00–{schedule.WorkEnd:00}:00");
+            if (session.Turn == 0)
+                GUILayout.Label("Первого решения ещё нет.");
+            else
+            {
+                var choice = pawn.Intention;
+                string action = choice.Ticket?.Title ?? choice.Activity?.Name ?? "Нет доступного действия";
+                GUILayout.Label($"Последнее решение ({choice.Hour:00}:00): {action}", heading);
+                if (choice.Activity != null)
+                    GUILayout.Label($"Оценка выбранного действия: {choice.Score:F1}");
+                if (choice.Alternative != null)
+                    GUILayout.Label($"Лучшая альтернатива: {choice.AlternativeTicket?.Title ?? choice.Alternative.Name} · {choice.AlternativeScore:F1}");
+                if (choice.Activity != null)
+                    GUILayout.Label("Формула и текущие значения доступны в правилах задачи или личного действия.");
+            }
+
+            DrawKind(pawn, ParameterKind.Need, "Потребности");
+            DrawKind(pawn, ParameterKind.Skill, "Навыки");
+            DrawKind(pawn, ParameterKind.Trait, "Характеристики");
+            GUILayout.EndScrollView();
+            GUILayout.EndHorizontal();
         }
 
-        void DrawBoard(float width)
+        void DrawKind(Pawn pawn, ParameterKind kind, string label)
         {
-            boardScroll = GUILayout.BeginScrollView(boardScroll, GUI.skin.box, GUILayout.Width(width));
-            GUILayout.Label(Label("Доска задач", "clipboard-list"), heading);
-            session.SetTicketsEnabled(GUILayout.Toggle(session.TicketsEnabled, "Задачи видны пешкам"));
-            if (GUILayout.Button(addingTicket ? "Отмена" : "+  Новая задача", button))
-                addingTicket = !addingTicket;
-            if (addingTicket)
+            GUILayout.Space(8);
+            GUILayout.Label(label, heading);
+            foreach (var parameter in session.Catalog.Parameters)
             {
-                GUILayout.Label("Название задачи", wrapped);
-                ticketTitle = GUILayout.TextField(ticketTitle, 80);
+                if (!parameter.Enabled || parameter.Kind != kind) continue;
                 GUILayout.BeginHorizontal();
-                foreach (Motive motive in System.Enum.GetValues(typeof(Motive)))
+                GUILayout.Label(parameter.Name, GUILayout.Width(155));
+                if (pawn.TryRead(parameter.Id, out float value))
                 {
-                    if (GUILayout.Toggle(ticketMotive == motive,
-                        Label("", Icon(motive), StoryText.MotiveName(motive)), button))
-                        ticketMotive = motive;
+                    var rect = GUILayoutUtility.GetRect(45, 12, GUILayout.ExpandWidth(true));
+                    rect.y += 3;
+                    rect.height = 8;
+                    Color current = GUI.color;
+                    GUI.color = new Color(.25f, .28f, .35f);
+                    GUI.DrawTexture(rect, Texture2D.whiteTexture);
+                    rect.width *= (float)(((double)value - parameter.Min) / ((double)parameter.Max - parameter.Min));
+                    GUI.color = new Color(.31f, .73f, .65f);
+                    GUI.DrawTexture(rect, Texture2D.whiteTexture);
+                    GUI.color = current;
+                    GUILayout.Label(value.ToString("0.##"), GUILayout.Width(60));
                 }
+                else GUILayout.Label("Нет значения в этой партии");
                 GUILayout.EndHorizontal();
-                GUILayout.Label(StoryText.MotiveName(ticketMotive), wrapped);
-                using (new EditorlessDisabledScope(string.IsNullOrWhiteSpace(ticketTitle)))
-                {
-                    if (GUILayout.Button("Опубликовать", button) && session.Publish(ticketTitle, ticketMotive))
-                    {
-                        ticketTitle = "";
-                        addingTicket = false;
-                    }
-                }
             }
-            for (int i = 0; i < session.Tickets.Count; i++)
-            {
-                WorkTicket ticket = session.Tickets[i];
-                GUILayout.BeginVertical(GUI.skin.box);
-                GUILayout.Label(Label(ticket.Title, Icon(ticket.Motive)), wrapped);
-                int done = ticket.Total - ticket.Remaining;
-                Meter(ticket.Remaining == 0 ? "Готово" : ticket.Priority == 0 ? "Скрыта" :
-                    $"Приоритет {ticket.Priority}", done, ticket.Total,
-                    ticket.Remaining == 0 ? "check" : null);
-                using (new EditorlessDisabledScope(ticket.Remaining == 0 || !session.TicketsEnabled))
-                {
-                    GUILayout.BeginHorizontal();
-                    for (int priority = 0; priority <= 3; priority++)
-                    {
-                        string caption = priority == 0 ? "" : priority.ToString();
-                        string tooltip = priority == 0 ? "Снять задачу" : $"Приоритет {priority}";
-                        if (GUILayout.Toggle(ticket.Priority == priority,
-                            Label(caption, priority == 0 ? "x" : null, tooltip), button))
-                            session.SetPriority(i, priority);
-                    }
-                    GUILayout.EndHorizontal();
-                }
-                GUILayout.EndVertical();
-            }
-            GUILayout.EndScrollView();
         }
 
-        static string Icon(Motive motive)
+        void ResetSelection()
         {
-            switch (motive)
-            {
-                case Motive.Connection: return "heart";
-                case Motive.Security: return "shield";
-                case Motive.Discovery: return "compass";
-                default: return "wrench";
-            }
+            selected = pawnPage = 0;
+            profileScroll = listScroll = Vector2.zero;
         }
-
-        static string PhaseIcon(DailyPhase phase) =>
-            phase == DailyPhase.Sleep ? "clock" : phase == DailyPhase.Work ? "clipboard-list" : "user-round";
 
         static string PhaseLabel(DailyPhase phase) =>
             phase == DailyPhase.Sleep ? "Сон" : phase == DailyPhase.Work ? "Рабочее время" : "Личное время";
-
-        GUIContent Label(string label, string icon, string tooltip = null)
-        {
-            if (icon == null) return new GUIContent(label, tooltip);
-            if (!icons.TryGetValue(icon, out Texture2D image))
-            {
-                image = Resources.Load<Texture2D>($"Lucide/{icon}");
-                icons.Add(icon, image);
-            }
-            return new GUIContent(label, image, tooltip);
-        }
-
-        void Meter(string label, int value, int maximum = 100, string icon = null)
-        {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(Label(label, icon), wrapped, GUILayout.Width(140));
-            Rect meter = GUILayoutUtility.GetRect(45, 12, GUILayout.ExpandWidth(true));
-            meter.y += 3;
-            meter.height = 9;
-            Color previous = GUI.color;
-            GUI.color = new Color(.25f, .27f, .31f);
-            GUI.DrawTexture(meter, Texture2D.whiteTexture);
-            meter.width *= (float)value / maximum;
-            GUI.color = new Color(.35f, .74f, .64f);
-            GUI.DrawTexture(meter, Texture2D.whiteTexture);
-            GUI.color = previous;
-            GUILayout.Label(value.ToString(), wrapped, GUILayout.Width(30));
-            GUILayout.EndHorizontal();
-        }
-
-        readonly struct EditorlessDisabledScope : System.IDisposable
-        {
-            readonly bool enabled;
-            public EditorlessDisabledScope(bool disabled)
-            {
-                enabled = GUI.enabled;
-                GUI.enabled = enabled && !disabled;
-            }
-            public void Dispose() => GUI.enabled = enabled;
-        }
     }
 }
