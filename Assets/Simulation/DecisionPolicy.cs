@@ -43,6 +43,9 @@ namespace PawnStories
         }
 
         public static bool TryScore(Pawn pawn, ActivityRules rules, int priority, out double score)
+            => TryScore((IParameterReader)pawn, rules, priority, out score);
+
+        public static bool TryScore(IParameterReader pawn, ActivityRules rules, int priority, out double score)
         {
             score = rules.BaseScore + (double)priority * rules.PriorityWeight;
             for (int i = 0; i < rules.Scores.Count; i++)

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace PawnStories
 {
-    public enum DistributionKind { Constant, Uniform, Normal, Categories }
+    public enum DistributionKind { Constant, Uniform, Normal, Categories, Quantiles }
 
     public sealed class ParameterDistribution
     {
@@ -12,11 +12,27 @@ namespace PawnStories
         public float Second { get; }
         public IReadOnlyList<float> Weights { get; }
         readonly double weightTotal;
+        readonly float[] quantiles;
+
+        // Equally spaced probabilities, with linear interpolation between their values.
+        public ParameterDistribution(float[] quantileValues)
+        {
+            if (quantileValues == null || quantileValues.Length < 2)
+                throw new ArgumentException("Для кривой нужны хотя бы две точки.");
+            quantiles = (float[])quantileValues.Clone();
+            for (int i = 0; i < quantiles.Length; i++)
+                if (!Finite(quantiles[i]) || i > 0 && quantiles[i] < quantiles[i - 1])
+                    throw new ArgumentException("Квантильная кривая должна быть неубывающей.");
+            Kind = DistributionKind.Quantiles;
+            First = quantiles[0];
+            Second = quantiles[quantiles.Length - 1];
+            Weights = Array.Empty<float>();
+        }
 
         public ParameterDistribution(DistributionKind kind, float first, float second = 0,
             params float[] weights)
         {
-            if (!Enum.IsDefined(typeof(DistributionKind), kind) || !Finite(first) || !Finite(second))
+            if (!Enum.IsDefined(typeof(DistributionKind), kind) || kind == DistributionKind.Quantiles || !Finite(first) || !Finite(second))
                 throw new ArgumentException("Некорректные параметры распределения.");
             if (kind == DistributionKind.Uniform && first >= second ||
                 kind == DistributionKind.Normal && second <= 0)
@@ -42,6 +58,10 @@ namespace PawnStories
             switch (Kind)
             {
                 case DistributionKind.Constant: return First;
+                case DistributionKind.Quantiles:
+                    double position = random.NextDouble() * (quantiles.Length - 1);
+                    int lower = (int)position;
+                    return quantiles[lower] + ((double)quantiles[lower + 1] - quantiles[lower]) * (position - lower);
                 case DistributionKind.Uniform: return First + ((double)Second - First) * random.NextDouble();
                 case DistributionKind.Normal:
                     double radius = Math.Sqrt(-2 * Math.Log(1 - random.NextDouble()));
@@ -58,11 +78,24 @@ namespace PawnStories
         }
 
         // P(X < edge). Atoms on a boundary belong to the bin starting at that boundary.
+        public double ProbabilityBelow(double edge) => Below(edge);
+
         internal double Below(double edge)
         {
             switch (Kind)
             {
                 case DistributionKind.Constant: return First < edge ? 1 : 0;
+                case DistributionKind.Quantiles:
+                    if (edge <= First) return 0;
+                    if (edge > Second) return 1;
+                    int low = 0, high = quantiles.Length - 1;
+                    while (high - low > 1)
+                    {
+                        int mid = low + (high - low) / 2;
+                        if (quantiles[mid] < edge) low = mid;
+                        else high = mid;
+                    }
+                    return (low + (edge - quantiles[low]) / ((double)quantiles[high] - quantiles[low])) / (quantiles.Length - 1);
                 case DistributionKind.Uniform:
                     return Math.Max(0, Math.Min(1, (edge - First) / ((double)Second - First)));
                 case DistributionKind.Normal:

@@ -51,6 +51,17 @@ namespace PawnStories
                 pawns.Add(new Pawn(batch, row));
         }
 
+        public Pawn Reveal(string name, DGroup group, IParameterSource source, Action<ActorParameters> initialize = null)
+        {
+            RequireIdle();
+            int id = pawns.Count == 0 ? 0 : checked(pawns[pawns.Count - 1].Id + 1);
+            var values = new ActorParameters(Seed, id, source, new StatisticalParameterGenerator());
+            initialize?.Invoke(values);
+            var pawn = new Pawn(id, name, group, values, Seed);
+            pawns.Add(pawn);
+            return pawn;
+        }
+
         public double? Mean(string id)
         {
             double sum = 0;
