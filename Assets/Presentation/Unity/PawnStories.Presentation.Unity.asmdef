@@ -1,0 +1,8 @@
+{
+  "name": "PawnStories.Presentation.Unity",
+  "references": [
+    "PawnStories.Application"
+  ],
+  "autoReferenced": false,
+  "noEngineReferences": false
+}

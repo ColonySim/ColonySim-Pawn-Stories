@@ -1,4 +1,6 @@
 {
-    "name": "PawnStories.Simulation",
-    "noEngineReferences": true
+  "name": "PawnStories.Simulation",
+  "references": [],
+  "autoReferenced": false,
+  "noEngineReferences": true
 }

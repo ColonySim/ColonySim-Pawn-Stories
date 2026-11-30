@@ -1,0 +1,8 @@
+{
+  "name": "PawnStories.Application",
+  "references": [
+    "PawnStories.Simulation"
+  ],
+  "autoReferenced": false,
+  "noEngineReferences": true
+}
